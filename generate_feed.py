@@ -1,9 +1,13 @@
+import re
 from playwright.sync_api import sync_playwright
 from bs4 import BeautifulSoup
 from feedgen.feed import FeedGenerator
 
 URL = "https://xhamster.com/search/step?sort=newest&date=yearly&min-duration=10&exclude=indian"
 BASE_URL = "https://xhamster.com"
+
+# Riconosce durate tipo 10:12 o 1:05:30
+DURATION_RE = re.compile(r"^\d{1,2}:\d{2}(:\d{2})?$")
 
 with sync_playwright() as p:
     browser = p.chromium.launch(
@@ -18,7 +22,6 @@ with sync_playwright() as p:
     page.goto(URL, wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(4000)
 
-    # Scorre la pagina verso il basso per caricare tutti i video
     for _ in range(6):
         page.evaluate("window.scrollBy(0, 1500)")
         page.wait_for_timeout(1500)
@@ -30,13 +33,7 @@ with sync_playwright() as p:
 print(f"Titolo pagina caricata: {title_page}")
 
 soup = BeautifulSoup(html, "html.parser")
-fg = FeedGenerator()
-fg.title("xHamster - Step (Newest, 10m+)")
-fg.link(href=URL, rel="alternate")
-fg.description("Feed RSS automatico")
-
-seen = set()
-count = 0
+videos = {}
 
 for a in soup.find_all("a", href=True):
     href = a.get("href", "")
@@ -45,30 +42,39 @@ for a in soup.find_all("a", href=True):
 
     clean_href = href.split("?")[0]
     full_link = clean_href if clean_href.startswith("http") else BASE_URL + clean_href
-    if full_link in seen:
-        continue
 
-    # Cerca il titolo nel testo, nell'attributo title o nell'immagine interna
-    title = a.get_text(strip=True) or a.get("title", "").strip()
-    if not title:
-        img = a.find("img", alt=True)
-        if img:
-            title = img.get("alt", "").strip()
+    # Raccoglie i possibili candidati per il titolo
+    candidates = [
+        a.get_text(" ", strip=True),
+        a.get("title", "").strip(),
+    ]
+    img = a.find("img", alt=True)
+    if img:
+        candidates.append(img.get("alt", "").strip())
 
-    if len(title) < 5:
-        continue
+    for cand in candidates:
+        # Scarta stringhe corte o che sono solo durate (es. "10:12" o "HD 10:12")
+        cleaned = re.sub(r"\b(HD|4K|VR)\b", "", cand).strip()
+        if len(cleaned) < 6 or DURATION_RE.match(cleaned):
+            continue
+        # Conserva il titolo più lungo trovato per questo URL
+        if full_link not in videos or len(cand) > len(videos[full_link]):
+            videos[full_link] = cand
 
-    seen.add(full_link)
+fg = FeedGenerator()
+fg.title("xHamster - Step (Newest, 10m+)")
+fg.link(href=URL, rel="alternate")
+fg.description("Feed RSS automatico")
+
+for link, title in videos.items():
     fe = fg.add_entry()
     fe.title(title)
-    fe.link(href=full_link)
-    fe.guid(full_link)
-    count += 1
+    fe.link(href=link)
+    fe.guid(link)
 
-print(f"Video trovati: {count}")
+print(f"Video trovati: {len(videos)}")
 
-# Aggiorna feed.xml solo se ha trovato video (così non svuota il feed se un server USA viene bloccato)
-if count > 0:
+if len(videos) > 0:
     fg.rss_file("feed.xml")
     print("File feed.xml generato con successo.")
 else:
