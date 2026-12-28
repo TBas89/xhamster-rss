@@ -12,11 +12,17 @@ with sync_playwright() as p:
     )
     context = browser.new_context(
         user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        viewport={"width": 1280, "height": 800}
+        viewport={"width": 1280, "height": 1000}
     )
     page = context.new_page()
     page.goto(URL, wait_until="domcontentloaded", timeout=60000)
-    page.wait_for_timeout(5000)
+    page.wait_for_timeout(4000)
+
+    # Scorre la pagina verso il basso in più step per forzare il caricamento di tutti i video
+    for _ in range(6):
+        page.evaluate("window.scrollBy(0, 1500)")
+        page.wait_for_timeout(1500)
+
     html = page.content()
     title_page = page.title()
     browser.close()
@@ -37,11 +43,19 @@ for a in soup.find_all("a", href=True):
     if "/videos/" not in href:
         continue
 
+    # Cerca il titolo nel testo del link, nell'attributo title o nell'immagine interna
     title = a.get_text(strip=True) or a.get("title", "").strip()
+    if not title:
+        img = a.find("img", alt=True)
+        if img:
+            title = img.get("alt", "").strip()
+
     if len(title) < 5:
         continue
 
-    full_link = href if href.startswith("http") else BASE_URL + href
+    # Pulisce eventuali parametri superflui dall'URL per evitare duplicati
+    clean_href = href.split("?")[0]
+    full_link = clean_href if clean_href.startswith("http") else BASE_URL + clean_href
     if full_link in seen:
         continue
     seen.add(full_link)
