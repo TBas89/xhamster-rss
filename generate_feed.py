@@ -6,7 +6,6 @@ from feedgen.feed import FeedGenerator
 URL = "https://xhamster.com/search/step?sort=newest&date=yearly&min-duration=10&exclude=indian"
 BASE_URL = "https://xhamster.com"
 
-# Riconosce durate tipo 10:12 o 1:05:30
 DURATION_RE = re.compile(r"^\d{1,2}:\d{2}(:\d{2})?$")
 
 with sync_playwright() as p:
@@ -43,38 +42,53 @@ for a in soup.find_all("a", href=True):
     clean_href = href.split("?")[0]
     full_link = clean_href if clean_href.startswith("http") else BASE_URL + clean_href
 
-    # Raccoglie i possibili candidati per il titolo
+    if full_link not in videos:
+        videos[full_link] = {"title": "", "img": ""}
+
+    # Estrae l'immagine di anteprima (gestendo anche il lazy-loading)
+    img = a.find("img")
+    if img and not videos[full_link]["img"]:
+        img_url = img.get("src") or img.get("data-src") or ""
+        if img_url.startswith("//"):
+            img_url = "https:" + img_url
+        if img_url.startswith("http"):
+            videos[full_link]["img"] = img_url
+
+    # Raccoglie i candidati per il titolo
     candidates = [
         a.get_text(" ", strip=True),
         a.get("title", "").strip(),
     ]
-    img = a.find("img", alt=True)
-    if img:
+    if img and img.get("alt"):
         candidates.append(img.get("alt", "").strip())
 
     for cand in candidates:
-        # Scarta stringhe corte o che sono solo durate (es. "10:12" o "HD 10:12")
         cleaned = re.sub(r"\b(HD|4K|VR)\b", "", cand).strip()
         if len(cleaned) < 6 or DURATION_RE.match(cleaned):
             continue
-        # Conserva il titolo più lungo trovato per questo URL
-        if full_link not in videos or len(cand) > len(videos[full_link]):
-            videos[full_link] = cand
+        if len(cand) > len(videos[full_link]["title"]):
+            videos[full_link]["title"] = cand
+
+# Tiene solo i video con un titolo valido
+valid_videos = {k: v for k, v in videos.items() if v["title"]}
 
 fg = FeedGenerator()
 fg.title("xHamster - Step (Newest, 10m+)")
 fg.link(href=URL, rel="alternate")
 fg.description("Feed RSS automatico")
 
-for link, title in videos.items():
+for link, data in valid_videos.items():
     fe = fg.add_entry()
-    fe.title(title)
+    fe.title(data["title"])
     fe.link(href=link)
     fe.guid(link)
+    if data["img"]:
+        fe.description(f'<img src="{data["img"]}" alt="{data["title"]}" />')
+        fe.enclosure(data["img"], 0, "image/jpeg")
 
-print(f"Video trovati: {len(videos)}")
+print(f"Video trovati: {len(valid_videos)}")
 
-if len(videos) > 0:
+if len(valid_videos) > 0:
     fg.rss_file("feed.xml")
     print("File feed.xml generato con successo.")
 else:
